@@ -390,6 +390,61 @@ def test_cache_with_generation_objects() -> None:
     assert isinstance(result2.generations[0], ChatGeneration)
 
 
+class SizedCache(BaseCache):
+    """Cache that implements __len__, making an empty instance falsy.
+
+    Used to verify that cache presence is tested with `is not None` rather
+    than a truthiness check — an empty cache with `__len__` would be skipped
+    entirely under the old `if llm_cache:` / `if self.cache or ...` guards.
+    """
+
+    def __init__(self) -> None:
+        self._cache: dict[tuple[str, str], RETURN_VAL_TYPE] = {}
+
+    def __len__(self) -> int:
+        return len(self._cache)
+
+    def lookup(self, prompt: str, llm_string: str) -> RETURN_VAL_TYPE | None:
+        return self._cache.get((prompt, llm_string))
+
+    def update(self, prompt: str, llm_string: str, return_val: RETURN_VAL_TYPE) -> None:
+        self._cache[prompt, llm_string] = return_val
+
+    @override
+    def clear(self, **kwargs: Any) -> None:
+        self._cache = {}
+
+
+def test_sized_cache_invoke_sync() -> None:
+    """invoke() must work when the local cache implements __len__ and starts empty."""
+    cache = SizedCache()
+    assert len(cache) == 0  # falsy — would be skipped under the old truthiness check
+
+    model = FakeListChatModel(cache=cache, responses=["hello", "goodbye"])
+
+    # First call: cache miss → model called, result stored
+    assert model.invoke("hi").content == "hello"
+    assert len(cache) == 1
+
+    # Second call: cache hit → same result, model NOT called again
+    assert model.invoke("hi").content == "hello"
+    assert len(cache) == 1
+
+
+async def test_sized_cache_invoke_async() -> None:
+    """ainvoke() must work when the local cache implements __len__ and starts empty."""
+    cache = SizedCache()
+    assert len(cache) == 0
+
+    model = FakeListChatModel(cache=cache, responses=["hello", "goodbye"])
+
+    assert (await model.ainvoke("hi")).content == "hello"
+    assert len(cache) == 1
+
+    assert (await model.ainvoke("hi")).content == "hello"
+    assert len(cache) == 1
+
+
 def test_cleanup_serialized() -> None:
     cleanup_serialized = {
         "lc": 1,
